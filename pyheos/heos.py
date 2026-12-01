@@ -210,15 +210,15 @@ class Heos(SystemCommands, BrowseCommands, GroupCommands, PlayerCommands):
             isinstance(error, CommandAuthenticationError)
             and error.command != COMMAND_SIGN_IN
         ):
-            # If we're managing credentials, clear them
-            if self.current_credentials is not None:
-                _LOGGER.debug(
-                    "HEOS Account credentials are no longer valid: %s",
-                    error.error_text,
-                    exc_info=error,
-                )
-            # Ensure a stale credential is cleared
-            await self.sign_out()
+            # The session on the device is gone. The stored credentials are kept
+            # so that the next reconnect can sign in again. If they are rejected,
+            # the sign-in during connection clears them.
+            _LOGGER.debug(
+                "HEOS Account session is no longer valid: %s",
+                error.error_text,
+                exc_info=error,
+            )
+            await self.sign_out(update_credential=False)
             await self._dispatcher.wait_send(
                 SignalType.HEOS_EVENT,
                 SignalHeosEvent.USER_CREDENTIALS_INVALID,

@@ -173,8 +173,8 @@ async def test_connect_with_bad_credentials_dispatches_event(
     ),
     CallCommand("system.sign_out"),
 )
-async def test_stale_credentials_cleared_afer_auth_error(heos: Heos) -> None:
-    """Test that a credential is cleared when an auth issue occurs later"""
+async def test_credentials_kept_after_auth_error(heos: Heos) -> None:
+    """Test that the credentials are kept when the session is lost later"""
     credentials = Credentials("example@example.com", "example")
     heos.current_credentials = credentials
 
@@ -187,7 +187,7 @@ async def test_stale_credentials_cleared_afer_auth_error(heos: Heos) -> None:
 
     assert not heos.is_signed_in
     assert heos.signed_in_username is None  # type: ignore[unreachable]
-    assert heos.current_credentials is None
+    assert heos.current_credentials == credentials
 
 
 @calls_commands(
