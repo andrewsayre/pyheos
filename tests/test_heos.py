@@ -3,7 +3,7 @@
 import asyncio
 import re
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from syrupy.assertion import SnapshotAssertion
@@ -172,22 +172,78 @@ async def test_connect_with_bad_credentials_dispatches_event(
         add_command_under_process=True,
     ),
     CallCommand("system.sign_out"),
+    CallCommand("system.sign_in"),
 )
-async def test_stale_credentials_cleared_afer_auth_error(heos: Heos) -> None:
-    """Test that a credential is cleared when an auth issue occurs later"""
+async def test_session_loss_signs_in_again(heos: Heos) -> None:
+    """Test that an expired session signs in again with the stored credentials."""
     credentials = Credentials("example@example.com", "example")
     heos.current_credentials = credentials
-
-    assert heos.is_signed_in
-    assert heos.signed_in_username == "example@example.com"
-    assert heos.current_credentials == credentials
+    signal = connect_handler(
+        heos, SignalType.HEOS_EVENT, SignalHeosEvent.USER_CREDENTIALS_INVALID
+    )
 
     with pytest.raises(CommandAuthenticationError):
         await heos.get_favorites()
 
+    assert heos.is_signed_in
+    assert heos.signed_in_username == "example@example.com"
+    assert heos.current_credentials == credentials
+    assert not signal.is_set()
+
+
+@calls_commands(
+    CallCommand(
+        "browse.browse_fail_user_not_logged_in",
+        {c.ATTR_SOURCE_ID: MUSIC_SOURCE_FAVORITES},
+        add_command_under_process=True,
+    ),
+    CallCommand("system.sign_out"),
+    CallCommand(
+        "system.sign_in_failure",
+        {c.ATTR_USER_NAME: "example@example.com", c.ATTR_PASSWORD: "example"},
+    ),
+)
+async def test_session_loss_rejected_credentials_dispatches_event(heos: Heos) -> None:
+    """Test that rejected stored credentials are cleared and reported."""
+    heos.current_credentials = Credentials("example@example.com", "example")
+    signal = connect_handler(
+        heos, SignalType.HEOS_EVENT, SignalHeosEvent.USER_CREDENTIALS_INVALID
+    )
+
+    with pytest.raises(CommandAuthenticationError):
+        await heos.get_favorites()
+
+    assert signal.is_set()
     assert not heos.is_signed_in
-    assert heos.signed_in_username is None  # type: ignore[unreachable]
     assert heos.current_credentials is None
+
+
+@calls_commands(
+    CallCommand(
+        "browse.browse_fail_user_not_logged_in",
+        {c.ATTR_SOURCE_ID: MUSIC_SOURCE_FAVORITES},
+        add_command_under_process=True,
+    ),
+    CallCommand("system.sign_out"),
+)
+async def test_session_loss_sign_in_error_keeps_credentials(heos: Heos) -> None:
+    """Test that a failed sign-in attempt keeps the credentials for a reconnect."""
+    credentials = Credentials("example@example.com", "example")
+    heos.current_credentials = credentials
+    signal = connect_handler(
+        heos, SignalType.HEOS_EVENT, SignalHeosEvent.USER_CREDENTIALS_INVALID
+    )
+
+    with (
+        patch.object(
+            heos, "sign_in", AsyncMock(side_effect=HeosError("Connection timed out"))
+        ),
+        pytest.raises(CommandAuthenticationError),
+    ):
+        await heos.get_favorites()
+
+    assert heos.current_credentials == credentials
+    assert not signal.is_set()
 
 
 @calls_commands(
