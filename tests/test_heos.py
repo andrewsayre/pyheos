@@ -214,8 +214,8 @@ async def test_session_loss_rejected_credentials_dispatches_event(heos: Heos) ->
         await heos.get_favorites()
 
     assert signal.is_set()
-    assert heos.current_credentials is None
     assert not heos.is_signed_in
+    assert heos.current_credentials is None
 
 
 @calls_commands(
