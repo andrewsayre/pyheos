@@ -16,7 +16,7 @@ from pyheos.dispatch import (
     EventCallbackType,
     callback_wrapper,
 )
-from pyheos.error import CommandAuthenticationError, CommandFailedError
+from pyheos.error import CommandAuthenticationError, CommandFailedError, HeosError
 from pyheos.message import HeosMessage
 from pyheos.options import HeosOptions
 from pyheos.player import PlayerUpdateResult
@@ -207,23 +207,41 @@ class Heos(SystemCommands, BrowseCommands, GroupCommands, PlayerCommands):
     async def _on_command_error(self, error: CommandFailedError) -> None:
         """Handle when a command error occurs."""
         if (
-            isinstance(error, CommandAuthenticationError)
-            and error.command != COMMAND_SIGN_IN
+            not isinstance(error, CommandAuthenticationError)
+            or error.command == COMMAND_SIGN_IN
         ):
-            # The session on the device is gone. The stored credentials are kept
-            # so that the next reconnect can sign in again. If they are rejected,
-            # the sign-in during connection clears them.
-            _LOGGER.debug(
-                "HEOS Account session is no longer valid: %s",
-                error.error_text,
-                exc_info=error,
-            )
-            await self.sign_out(update_credential=False)
-            await self._dispatcher.wait_send(
-                SignalType.HEOS_EVENT,
-                SignalHeosEvent.USER_CREDENTIALS_INVALID,
-                return_exceptions=True,
-            )
+            return
+        _LOGGER.debug(
+            "HEOS Account session is no longer valid: %s",
+            error.error_text,
+            exc_info=error,
+        )
+        # Drop the session on the device, but keep the stored credentials.
+        await self.sign_out(update_credential=False)
+        credentials = self.current_credentials
+        if credentials is not None:
+            try:
+                await self.sign_in(
+                    credentials.username,
+                    credentials.password,
+                    update_credential=False,
+                )
+            except CommandAuthenticationError:
+                _LOGGER.debug("HEOS Account rejected the stored credentials")
+                self.current_credentials = None
+            except HeosError as error_retry:
+                # Keep the credentials, the sign-in is retried on the next reconnect.
+                _LOGGER.debug(
+                    "Unable to sign in again, retrying on reconnect: %s", error_retry
+                )
+                return
+            else:
+                return
+        await self._dispatcher.wait_send(
+            SignalType.HEOS_EVENT,
+            SignalHeosEvent.USER_CREDENTIALS_INVALID,
+            return_exceptions=True,
+        )
 
     async def _on_event(self, event: HeosMessage) -> None:
         """Handle a heos event."""
