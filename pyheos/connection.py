@@ -122,11 +122,18 @@ class ConnectionBase(ABC):
         task.add_done_callback(self._log_callback_exception)
         return task
 
-    async def _reset(self) -> None:
-        """Reset the state of the connection."""
+    async def _reset(self, *, keep_current_task: bool = False) -> None:
+        """Reset the state of the connection.
+
+        Args:
+            keep_current_task: Do not cancel the task performing the reset, e.g. a
+                reconnect attempt that must keep running after the reset.
+        """
         # Stop running tasks and clear list
-        while self._running_tasks:
-            task = self._running_tasks.pop()
+        keep = {asyncio.current_task()} if keep_current_task else set()
+        while tasks := self._running_tasks - keep:
+            task = tasks.pop()
+            self._running_tasks.discard(task)
             if task.cancel():
                 with suppress(asyncio.CancelledError):
                     await task
@@ -308,7 +315,21 @@ class ConnectionBase(ABC):
         self._last_activity = datetime.now()
         self._state = ConnectionState.CONNECTED
         _LOGGER.debug("Connected to %s", self._host)
-        await self._on_connected()
+        try:
+            await self._on_connected()
+        except HeosError as err:
+            # The device accepted the connection but rejected the initialization
+            # (e.g. sign-in failed with "Processing previous command"). Reset so the
+            # connection does not remain CONNECTED in a half-initialized state and
+            # a reconnect attempt can try again.
+            _LOGGER.debug(
+                "Failed to initialize connection to %s: %s: %s",
+                self._host,
+                type(err).__name__,
+                err,
+            )
+            await self._reset(keep_current_task=True)
+            raise
 
     async def disconnect(self) -> None:
         """Disconnect from the HEOS device."""

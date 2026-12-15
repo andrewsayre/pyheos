@@ -438,6 +438,103 @@ async def test_reconnect_refreshes_players_and_groups(
     await heos.disconnect()
 
 
+async def test_reconnect_retries_when_sign_in_fails_after_connecting(
+    mock_device: MockHeosDevice,
+) -> None:
+    """Test reconnect is retried when initializing the connection fails.
+
+    The device can accept the TCP connection and then reject a command sent while
+    the connection is initialized, e.g. sign-in failing with "Processing previous
+    command" (eid=13). The connection must not stay in the CONNECTED state with
+    stale players; it should reset and keep trying to reconnect.
+    """
+    credentials = Credentials("example@example.com", "example")
+    mock_device.register(c.COMMAND_SIGN_IN, None, "system.sign_in")
+    heos = Heos(
+        HeosOptions(
+            "127.0.0.1",
+            timeout=0.5,
+            credentials=credentials,
+            auto_reconnect=True,
+            auto_reconnect_delay=0.1,
+            heart_beat=False,
+        )
+    )
+    await heos.connect()
+    assert heos.is_signed_in
+
+    # Device rejects sign-in right after it comes back
+    busy = mock_device.register(
+        c.COMMAND_SIGN_IN,
+        None,
+        "system.sign_in_processing_previous_command",
+        replace=True,
+    )
+    disconnect_signal = connect_handler(
+        heos, SignalType.HEOS_EVENT, SignalHeosEvent.DISCONNECTED
+    )
+    await mock_device.restart()
+    await disconnect_signal.wait()
+
+    async def wait_for_failed_sign_in() -> None:
+        while busy.match_count == 0:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_failed_sign_in(), 2)
+    connect_signal = connect_handler(
+        heos, SignalType.HEOS_EVENT, SignalHeosEvent.CONNECTED
+    )
+
+    # Device accepts sign-in again; the connection must recover on its own
+    mock_device.register(c.COMMAND_SIGN_IN, None, "system.sign_in", replace=True)
+    await asyncio.wait_for(connect_signal.wait(), 2)
+    assert heos.connection_state == ConnectionState.CONNECTED
+    assert heos.is_signed_in
+    await heos.disconnect()
+
+
+async def test_disconnect_cancels_reconnect_after_failed_initialization(
+    mock_device: MockHeosDevice,
+) -> None:
+    """Test disconnect stops reconnecting after initializing the connection failed."""
+    credentials = Credentials("example@example.com", "example")
+    mock_device.register(c.COMMAND_SIGN_IN, None, "system.sign_in")
+    heos = Heos(
+        HeosOptions(
+            "127.0.0.1",
+            timeout=0.5,
+            credentials=credentials,
+            auto_reconnect=True,
+            auto_reconnect_delay=0.1,
+            heart_beat=False,
+        )
+    )
+    await heos.connect()
+
+    busy = mock_device.register(
+        c.COMMAND_SIGN_IN,
+        None,
+        "system.sign_in_processing_previous_command",
+        replace=True,
+    )
+    await mock_device.restart()
+
+    async def wait_for_failed_sign_in() -> None:
+        while busy.match_count == 0:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_failed_sign_in(), 2)
+
+    # Disconnecting must also stop the pending reconnect attempts
+    await heos.disconnect()
+    sign_in = mock_device.register(
+        c.COMMAND_SIGN_IN, None, "system.sign_in", replace=True
+    )
+    await asyncio.sleep(1)
+    assert heos.connection_state == ConnectionState.DISCONNECTED
+    assert sign_in.match_count == 0, "Reconnect attempts continued after disconnect"
+
+
 async def test_reconnect_during_event(mock_device: MockHeosDevice) -> None:
     """Test reconnect while waiting for events/responses."""
     heos = Heos(
